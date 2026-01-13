@@ -1,0 +1,9 @@
+{
+  "layers": [
+    { "id": "POL", "label": "Politique / Gouvernance", "summary": "Capacité de décision, légitimité institutionnelle, marge de manœuvre." },
+    { "id": "SOC", "label": "Social / Opinion", "summary": "Cohésion, acceptabilité, polarisation, seuils de bascule." },
+    { "id": "LOG", "label": "Logistique / Flux", "summary": "Capacité de projection, goulots, corridors, dépendances physiques." },
+    { "id": "MIL", "label": "Militaire / Coercition", "summary": "Pression, posture, emploi de la force, tempo opérationnel." },
+    { "id": "INT", "label": "Renseignement / Perception", "summary": "Qualité de l'image, incertitude, attribution, capacité d'anticipation." }
+  ]
+}

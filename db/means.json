@@ -1,0 +1,9 @@
+{
+  "means": [
+    { "id": "FORCE", "label": "Force", "primary_layers": ["MIL"], "secondary_layers": ["LOG","SOC","POL"], "tempo": "fast", "persistence": "medium" },
+    { "id": "CYBER", "label": "Cyber", "primary_layers": ["INT","LOG","MIL"], "secondary_layers": ["POL","SOC"], "tempo": "medium", "persistence": "short" },
+    { "id": "INFO",  "label": "Informationnel", "primary_layers": ["SOC"], "secondary_layers": ["POL","INT"], "tempo": "slow", "persistence": "long" },
+    { "id": "ECO",   "label": "Économique", "primary_layers": ["LOG","POL"], "secondary_layers": ["SOC","MIL","INT"], "tempo": "slow", "persistence": "long" },
+    { "id": "INST",  "label": "Institutionnel", "primary_layers": ["POL","LOG"], "secondary_layers": ["MIL","SOC","INT"], "tempo": "slow", "persistence": "long" }
+  ]
+}

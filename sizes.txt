@@ -1,0 +1,10 @@
+0	./sizes.txt
+4,0K	./run_client.sh
+4,0K	./run_server.sh
+4,0K	./tree_files.txt
+12K	./db
+16K	./docs
+16K	./tools
+96K	./simd
+212K	./projet_sans_secrets.tar.gz
+680K	./client

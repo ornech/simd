@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "meta": { "name": "Grid 20x20 – baseline", "tick_h": 6, "turns": 40 },
+  "players": [
+    { "id": "A", "roe": "assertive", "sensors": ["isr"], "start_budget": 100 },
+    { "id": "B", "roe": "restrained", "sensors": ["humint"], "start_budget": 100 }
+  ],
+  "map": {
+    "regions": {
+      "N_0_0":  { "terrain": "grid", "population_k": 5000, "industry_cap": 0.60, "energy_cap": 0.50, "logistics_hub": 0.70, "stability": 0.70, "legitimacy": 0.60 },
+      "N_0_1":  { "terrain": "grid", "population_k": 5200, "industry_cap": 0.58, "energy_cap": 0.52, "logistics_hub": 0.69, "stability": 0.69, "legitimacy": 0.60 },
+      "N_0_2":  { "terrain": "grid", "population_k": 5400, "industry_cap": 0.56, "energy_cap": 0.54, "logistics_hub": 0.68, "stability": 0.68, "legitimacy": 0.60 },
+      "N_0_3":  { "terrain": "grid", "population_k": 5600, "industry_cap": 0.54, "energy_cap": 0.56, "logistics_hub": 0.67, "stability": 0.67, "legitimacy": 0.60 },
+      "N_0_4":  { "terrain": "grid", "population_k": 5800, "industry_cap": 0.52, "energy_cap": 0.58, "logistics_hub": 0.66, "stability": 0.66, "legitimacy": 0.60 },
+      "N_0_5":  { "terrain": "grid", "population_k": 6000, "industry_cap": 0.50, "energy_cap": 0.60, "logistics_hub": 0.65, "stability": 0.65, "legitimacy": 0.60 },
+      "N_0_6":  { "terrain": "grid", "population_k": 6200, "industry_cap": 0.48, "energy_cap": 0.62, "logistics_hub": 0.64, "stability": 0.64, "legitimacy": 0.60 },
+      "N_0_7":  { "terrain": "grid", "population_k": 6400, "industry_cap": 0.46, "energy_cap": 0.64, "logistics_hub": 0.63, "stability": 0.63, "legitimacy": 0.60 },
+      "N_0_8":  { "terrain": "grid", "population_k": 6600, "industry_cap": 0.44, "energy_cap": 0.66, "logistics_hub": 0.62, "stability": 0.62, "legitimacy": 0.60 },
+      "N_0_9":  { "terrain": "grid", "population_k": 6800, "industry_cap": 0.42, "energy_cap": 0.68, "logistics_hub": 0.61, "stability": 0.61, "legitimacy": 0.60 },
+      "N_0_10": { "terrain": "grid", "population_k": 7000, "industry_cap": 0.40, "energy_cap": 0.70, "logistics_hub": 0.60, "stability": 0.60, "legitimacy": 0.60 },
+      "N_0_11": { "terrain": "grid", "population_k": 7200, "industry_cap": 0.42, "energy_cap": 0.68, "logistics_hub": 0.61, "stability": 0.61, "legitimacy": 0.60 },
+      "N_0_12": { "terrain": "grid", "population_k": 7400, "industry_cap": 0.44, "energy_cap": 0.66, "logistics_hub": 0.62, "stability": 0.62, "legitimacy": 0.60 },
+      "N_0_13": { "terrain": "grid", "population_k": 7600, "industry_cap": 0.46, "energy_cap": 0.64, "logistics_hub": 0.63, "stability": 0.63, "legitimacy": 0.60 },
+      "N_0_14": { "terrain": "grid", "population_k": 7800, "industry_cap": 0.48, "energy_cap": 0.62, "logistics_hub": 0.64, "stability": 0.64, "legitimacy": 0.60 },
+      "N_0_15": { "terrain": "grid", "population_k": 8000, "industry_cap": 0.50, "energy_cap": 0.60, "logistics_hub": 0.65, "stability": 0.65, "legitimacy": 0.60 },
+      "N_0_16": { "terrain": "grid", "population_k": 8200, "industry_cap": 0.52, "energy_cap": 0.58, "logistics_hub": 0.66, "stability": 0.66, "legitimacy": 0.60 },
+      "N_0_17": { "terrain": "grid", "population_k": 8400, "industry_cap": 0.54, "energy_cap": 0.56, "logistics_hub": 0.67, "stability": 0.67, "legitimacy": 0.60 },
+      "N_0_18": { "terrain": "grid", "population_k": 8600, "industry_cap": 0.56, "energy_cap": 0.54, "logistics_hub": 0.68, "stability": 0.68, "legitimacy": 0.60 },
+      "N_0_19": { "terrain": "grid", "population_k": 8800, "industry_cap": 0.58, "energy_cap": 0.52, "logistics_hub": 0.69, "stability": 0.69, "legitimacy": 0.60 },
+
+      "N_19_0":  { "terrain": "grid", "population_k": 8800, "industry_cap": 0.58, "energy_cap": 0.52, "logistics_hub": 0.69, "stability": 0.69, "legitimacy": 0.60 },
+      "N_19_19": { "terrain": "grid", "population_k": 5000, "industry_cap": 0.60, "energy_cap": 0.50, "logistics_hub": 0.70, "stability": 0.70, "legitimacy": 0.60 }
+    },
+    "corridors": [
+      { "from": "N_0_0", "to": "N_0_1", "type": "grid", "capacity": 100, "transit_h": 1, "risk": 0.1, "controllability": 0.9 }
+    ]
+  },
+  "initial_state": {
+    "influence": {
+      "A": { "N_0_0": 0.7 },
+      "B": { "N_19_19": 0.7 }
+    },
+    "units": {
+      "A": [ { "id": "A_BG1", "type": "battlegroup", "region": "N_0_0", "readiness": 1.0 } ],
+      "B": [ { "id": "B_BG1", "type": "battlegroup", "region": "N_19_19", "readiness": 1.0 } ]
+    },
+    "intel_quality": { "A": 0.6, "B": 0.6 }
+  }
+}

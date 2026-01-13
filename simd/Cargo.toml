@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/simd-core",
+  "crates/simd-server",
+]
