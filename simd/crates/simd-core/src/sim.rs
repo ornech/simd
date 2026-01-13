@@ -14,11 +14,11 @@ pub struct GameState {
     pub stability: BTreeMap<String, f64>,                   // node -> [0..1]
 
     pub units_in_region: BTreeMap<String, BTreeSet<String>>, // node -> set(unit_id)
-    pub corridor_used: BTreeMap<String, i64>,                // corridor_id -> used
 
-    pub intel_quality: BTreeMap<String, f64>,               // player -> [0..1]
+    pub corridor_used: BTreeMap<String, i64>, // corridor_id -> used (arbitraire)
+    pub intel_quality: BTreeMap<String, f64>, // player -> [0..1]
 
-    // pour tendances (t-1)
+    // snapshots t-1 pour trends
     pub prev_influence: BTreeMap<String, BTreeMap<String, f64>>,
     pub prev_stability: BTreeMap<String, f64>,
     pub prev_pressure: BTreeMap<String, f64>,
@@ -28,16 +28,12 @@ pub struct GameState {
 pub struct Engine {
     pub sc: Scenario,
     pub st: GameState,
-    rng: ChaCha8Rng,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SimError {
-    #[error("unknown region: {0}")]
+    WrongTurn { expected: u32, got: u32 },
     UnknownRegion(String),
-    #[error("invalid order turn: expected {expected}, got {got}")]
-    TurnMismatch { expected: u32, got: u32 },
-    #[error("invalid combo means/layer: {means:?}/{layer:?}")]
     InvalidCombo { means: Means, layer: Layer },
 }
 
@@ -75,26 +71,45 @@ impl Engine {
             corridor_used.insert(corridor_id(&c.from, &c.to), 0);
         }
 
-        let influence = sc.initial_state.influence.clone();
-        let intel_quality = sc.initial_state.intel_quality.clone();
+        // influence initiale: copie directe du scenario
+        let mut influence = BTreeMap::new();
+        for p in sc.players.iter() {
+            let pid = p.id.clone();
+            let pmap = sc.initial_state.influence.get(&pid).cloned().unwrap_or_default();
+            influence.insert(pid, pmap);
+        }
 
-        let _ = rng.gen::<u32>(); // consume deterministic
+        // IQ initiale
+        let mut intel_quality = BTreeMap::new();
+        for p in sc.players.iter() {
+            let pid = p.id.clone();
+            let iq = sc.initial_state.intel_quality.get(&pid).copied().unwrap_or(0.5);
+            intel_quality.insert(pid, clamp01(iq));
+        }
+
+        let prev_influence = influence.clone();
+        let prev_stability = stability.clone();
+        let mut prev_pressure = BTreeMap::new();
+        for (nid, _r) in sc.map.regions.iter() {
+            let has_units = units_in_region.get(nid).map(|s| !s.is_empty()).unwrap_or(false);
+            prev_pressure.insert(nid.clone(), if has_units { 0.8 } else { 0.1 });
+        }
 
         let st = GameState {
             turn: 0,
-            seed,
+            seed: rng.gen::<u64>() ^ seed,
             scenario_name: sc.meta.name.clone(),
-            influence: influence.clone(),
-            stability: stability.clone(),
+            influence,
+            stability,
             units_in_region,
             corridor_used,
             intel_quality,
-            prev_influence: influence,
-            prev_stability: stability,
-            prev_pressure: BTreeMap::new(),
+            prev_influence,
+            prev_stability,
+            prev_pressure,
         };
 
-        Self { sc, st, rng }
+        Engine { sc, st }
     }
 
     fn is_valid_combo(means: &Means, layer: &Layer) -> bool {
@@ -128,9 +143,9 @@ impl Engine {
         }
     }
 
-    pub fn validate_order(&self, turn: u32, o: &Order) -> Result<(), SimError> {
+    fn validate_order(&self, turn: u32, o: &Order) -> Result<(), SimError> {
         if turn != self.st.turn {
-            return Err(SimError::TurnMismatch { expected: self.st.turn, got: turn });
+            return Err(SimError::WrongTurn { expected: self.st.turn, got: turn });
         }
         match o {
             Order::ApplyMeans { region, means, layer, .. } => {
@@ -154,34 +169,91 @@ impl Engine {
         match i { Intensity::Low => 0.04, Intensity::Medium => 0.08, Intensity::High => 0.12 }
     }
 
-    // Modèle A (diffusion décroissante) : l’influence/stabilité diffuse légèrement vers les voisins à chaque tour.
+    fn build_neigh(&self) -> BTreeMap<String, Vec<String>> {
+        let mut neigh: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for c in self.sc.map.corridors.iter() {
+            neigh.entry(c.from.clone()).or_default().push(c.to.clone());
+            neigh.entry(c.to.clone()).or_default().push(c.from.clone());
+        }
+        neigh
+    }
+
+    fn effective_degree(neigh: &BTreeMap<String, Vec<String>>, node: &str) -> usize {
+        neigh.get(node).map(|v| v.len()).unwrap_or(0)
+    }
+
+    /// Isolement : pénalité passive réelle sur la stabilité (proxy SOC).
+    /// Degré 0 => -0.03 / tour ; degré 1 => -0.015 / tour.
+    fn apply_isolation_penalty(&mut self, neigh: &BTreeMap<String, Vec<String>>) {
+        for (nid, stab) in self.st.stability.iter_mut() {
+            let d = Self::effective_degree(neigh, nid);
+            let penalty = match d {
+                0 => 0.03,
+                1 => 0.015,
+                _ => 0.0,
+            };
+            *stab = clamp01(*stab - penalty);
+        }
+    }
+
+    /// Contestation adverse : facteur [0..1] basé sur l'influence adverse locale + voisinage.
+    fn contestation_factor(
+        &self,
+        neigh: &BTreeMap<String, Vec<String>>,
+        player_id: &str,
+        region: &str,
+    ) -> f64 {
+        let mut acc = 0.0;
+        let mut n = 0u32;
+
+        // locale
+        for (pid, pmap) in self.st.influence.iter() {
+            if pid == player_id { continue; }
+            acc += pmap.get(region).copied().unwrap_or(0.0);
+            n += 1;
+        }
+
+        // voisinage (pondéré)
+        if let Some(ns) = neigh.get(region) {
+            for r in ns {
+                for (pid, pmap) in self.st.influence.iter() {
+                    if pid == player_id { continue; }
+                    acc += 0.5 * pmap.get(r).copied().unwrap_or(0.0);
+                    n += 1;
+                }
+            }
+        }
+
+        if n == 0 { 0.0 } else { (acc / (n as f64)).clamp(0.0, 1.0) }
+    }
+
     fn diffuse(&mut self) {
-        // voisinage via corridors
         let mut neigh: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for c in self.sc.map.corridors.iter() {
             neigh.entry(c.from.clone()).or_default().push(c.to.clone());
             neigh.entry(c.to.clone()).or_default().push(c.from.clone());
         }
 
-        // diffusion stabilité (SOC proxy)
+        // stability diffuse (vers moyenne du voisinage)
         let old = self.st.stability.clone();
-        for (n, s) in old.iter() {
-            let ns = neigh.get(n).cloned().unwrap_or_default();
+        let mut newmap = old.clone();
+        for (node, cur) in old.iter() {
+            let ns = neigh.get(node).cloned().unwrap_or_default();
             if ns.is_empty() { continue; }
             let mut acc = 0.0;
-            for v in ns.iter() { acc += old.get(v).copied().unwrap_or(*s); }
+            for v in ns.iter() { acc += old.get(v).copied().unwrap_or(0.0); }
             let avg = acc / (ns.len() as f64);
-            // tirage léger vers la moyenne locale
-            let blended = (0.92 * (*s)) + (0.08 * avg);
-            self.st.stability.insert(n.clone(), clamp01(blended));
+            let blended = (0.92 * cur) + (0.08 * avg);
+            newmap.insert(node.clone(), clamp01(blended));
         }
+        self.st.stability = newmap;
 
-        // diffusion influence : pour chaque joueur, influence locale tire légèrement vers moyenne des voisins
-        let players: Vec<String> = self.st.influence.keys().cloned().collect();
-        for pid in players {
-            let oldp = self.st.influence.get(&pid).cloned().unwrap_or_default();
+        // influence diffuse (par joueur)
+        let old_inf = self.st.influence.clone();
+        for (pid, pmap) in old_inf.iter() {
+            let oldp = pmap.clone();
             let mut newp = oldp.clone();
-            for node in self.sc.map.regions.keys() {
+            for (node, _cur) in oldp.iter() {
                 let cur = oldp.get(node).copied().unwrap_or(0.0);
                 let ns = neigh.get(node).cloned().unwrap_or_default();
                 if ns.is_empty() { continue; }
@@ -191,30 +263,34 @@ impl Engine {
                 let blended = (0.90 * cur) + (0.10 * avg);
                 newp.insert(node.clone(), clamp01(blended));
             }
-            self.st.influence.insert(pid, newp);
+            self.st.influence.insert(pid.clone(), newp);
         }
     }
 
     pub fn apply_orders(&mut self, player_id: &str, turn: u32, orders: &[Order]) -> Result<(), SimError> {
+        let neigh = self.build_neigh();
         for o in orders {
             self.validate_order(turn, o)?;
             match o {
                 Order::ApplyMeans { region, means, layer, intensity } => {
                     let k = Self::intensity_scale(intensity);
+                    let contest = self.contestation_factor(&neigh, player_id, region);
+                    let k_pos = k * (1.0 - 0.60 * contest);
+                    let k_neg = k * (1.0 + 0.40 * contest);
 
                     match (means, layer) {
                         (Means::INFO, Layer::SOC) => {
                             let s = self.st.stability.get(region).copied().unwrap_or(0.6);
-                            self.st.stability.insert(region.clone(), clamp01(s - k));
+                            self.st.stability.insert(region.clone(), clamp01(s - k_neg));
                         }
                         (Means::INFO, Layer::POL) => {
                             let pmap = self.st.influence.entry(player_id.to_string()).or_default();
                             let v = pmap.get(region).copied().unwrap_or(0.0);
-                            pmap.insert(region.clone(), clamp01(v + k));
+                            pmap.insert(region.clone(), clamp01(v + k_pos));
                         }
                         (Means::INFO, Layer::INT) => {
                             let q = self.st.intel_quality.get(player_id).copied().unwrap_or(0.5);
-                            self.st.intel_quality.insert(player_id.to_string(), clamp01(q - k * 0.5));
+                            self.st.intel_quality.insert(player_id.to_string(), clamp01(q - k_neg * 0.5));
                         }
 
                         (Means::CYBER, Layer::LOG) => {
@@ -222,17 +298,20 @@ impl Engine {
                                 if c.from == *region || c.to == *region {
                                     let cid = corridor_id(&c.from, &c.to);
                                     let used = self.st.corridor_used.get(&cid).copied().unwrap_or(0);
-                                    self.st.corridor_used.insert(cid, used + (k * 200.0) as i64);
+                                    self.st.corridor_used.insert(cid, used + (k_pos * 200.0) as i64);
                                 }
                             }
                         }
                         (Means::CYBER, Layer::MIL) => {
+                            // cyber MIL : baisse stabilité + "pression" via unité fantôme
                             let s = self.st.stability.get(region).copied().unwrap_or(0.6);
-                            self.st.stability.insert(region.clone(), clamp01(s - k * 0.4));
+                            self.st.stability.insert(region.clone(), clamp01(s - k_neg * 0.3));
+                            let uid = format!("{player_id}_CYBER_T{turn}_{region}");
+                            self.st.units_in_region.entry(region.clone()).or_default().insert(uid);
                         }
                         (Means::CYBER, Layer::INT) => {
                             let q = self.st.intel_quality.get(player_id).copied().unwrap_or(0.5);
-                            self.st.intel_quality.insert(player_id.to_string(), clamp01(q - k));
+                            self.st.intel_quality.insert(player_id.to_string(), clamp01(q - k_neg * 0.7));
                         }
 
                         (Means::ECO, Layer::LOG) => {
@@ -240,31 +319,31 @@ impl Engine {
                                 if c.from == *region || c.to == *region {
                                     let cid = corridor_id(&c.from, &c.to);
                                     let used = self.st.corridor_used.get(&cid).copied().unwrap_or(0);
-                                    self.st.corridor_used.insert(cid, used + (k * 160.0) as i64);
+                                    self.st.corridor_used.insert(cid, used + (k_pos * 120.0) as i64);
                                 }
                             }
+                        }
+                        (Means::ECO, Layer::SOC) => {
+                            let s = self.st.stability.get(region).copied().unwrap_or(0.6);
+                            self.st.stability.insert(region.clone(), clamp01(s + k_pos * 0.2));
                         }
                         (Means::ECO, Layer::POL) => {
                             let pmap = self.st.influence.entry(player_id.to_string()).or_default();
                             let v = pmap.get(region).copied().unwrap_or(0.0);
-                            pmap.insert(region.clone(), clamp01(v + k * 0.6));
-                        }
-                        (Means::ECO, Layer::SOC) => {
-                            let s = self.st.stability.get(region).copied().unwrap_or(0.6);
-                            self.st.stability.insert(region.clone(), clamp01(s - k * 0.6));
+                            pmap.insert(region.clone(), clamp01(v + k_pos * 0.5));
                         }
 
                         (Means::INST, Layer::POL) => {
                             let pmap = self.st.influence.entry(player_id.to_string()).or_default();
                             let v = pmap.get(region).copied().unwrap_or(0.0);
-                            pmap.insert(region.clone(), clamp01(v + k * 0.5));
+                            pmap.insert(region.clone(), clamp01(v + k_pos * 0.5));
                         }
                         (Means::INST, Layer::LOG) => {
                             for c in self.sc.map.corridors.iter() {
                                 if c.from == *region || c.to == *region {
                                     let cid = corridor_id(&c.from, &c.to);
                                     let used = self.st.corridor_used.get(&cid).copied().unwrap_or(0);
-                                    self.st.corridor_used.insert(cid, (used - (k * 120.0) as i64).max(0));
+                                    self.st.corridor_used.insert(cid, (used - (k_neg * 120.0) as i64).max(0));
                                 }
                             }
                         }
@@ -273,25 +352,25 @@ impl Engine {
                             let uid = format!("{player_id}_FORCE_T{turn}_{region}");
                             self.st.units_in_region.entry(region.clone()).or_default().insert(uid);
                             let s = self.st.stability.get(region).copied().unwrap_or(0.6);
-                            self.st.stability.insert(region.clone(), clamp01(s - k * 0.8));
+                            self.st.stability.insert(region.clone(), clamp01(s - k_neg * 0.8));
                         }
                         (Means::FORCE, Layer::LOG) => {
                             for c in self.sc.map.corridors.iter() {
                                 if c.from == *region || c.to == *region {
                                     let cid = corridor_id(&c.from, &c.to);
                                     let used = self.st.corridor_used.get(&cid).copied().unwrap_or(0);
-                                    self.st.corridor_used.insert(cid, used + (k * 240.0) as i64);
+                                    self.st.corridor_used.insert(cid, used + (k_pos * 240.0) as i64);
                                 }
                             }
                         }
                         (Means::FORCE, Layer::SOC) => {
                             let s = self.st.stability.get(region).copied().unwrap_or(0.6);
-                            self.st.stability.insert(region.clone(), clamp01(s - k));
+                            self.st.stability.insert(region.clone(), clamp01(s - k_neg));
                         }
                         (Means::FORCE, Layer::POL) => {
                             let pmap = self.st.influence.entry(player_id.to_string()).or_default();
                             let v = pmap.get(region).copied().unwrap_or(0.0);
-                            pmap.insert(region.clone(), clamp01(v + k * 0.3));
+                            pmap.insert(region.clone(), clamp01(v + k_pos * 0.3));
                         }
 
                         _ => {} // déjà filtré par validate_order
@@ -336,12 +415,9 @@ impl Engine {
             }
         }
 
-        // drift + bruit min
-        for (nid, s) in self.st.stability.clone().into_iter() {
-            let noise: f64 = (self.rng.gen::<u8>() as f64 / 255.0 - 0.5) * 0.01;
-            let drift = if s < 0.4 { -0.01 } else { 0.0 };
-            self.st.stability.insert(nid, clamp01(s + drift + noise));
-        }
+        // isolement (pénalité passive)
+        let neigh = self.build_neigh();
+        self.apply_isolation_penalty(&neigh);
 
         // diffusion modèle A
         self.diffuse();
@@ -357,23 +433,22 @@ impl Engine {
         let mut rng = ChaCha8Rng::seed_from_u64(self.st.seed ^ (self.st.turn as u64) ^ hash_player(player_id));
 
         let mut regions = BTreeMap::new();
-        for (nid, _rdef) in self.sc.map.regions.iter() {
-            let my_inf = self.st.influence.get(player_id).and_then(|m| m.get(nid)).copied().unwrap_or(0.0);
-            let prev_inf = self.st.prev_influence.get(player_id).and_then(|m| m.get(nid)).copied().unwrap_or(0.0);
-
-            let inf_noise: f64 = (rng.gen::<u8>() as f64 / 255.0 - 0.5) * inf_noise_amp;
-            let inf_p = clamp01(my_inf + inf_noise);
+        for (nid, _r) in self.sc.map.regions.iter() {
+            let pmap = self.st.influence.get(player_id).cloned().unwrap_or_default();
+            let my_inf = pmap.get(nid).copied().unwrap_or(0.0);
 
             let stab = self.st.stability.get(nid).copied().unwrap_or(0.6);
+
+            let prev_inf = self.st.prev_influence.get(player_id)
+                .and_then(|m| m.get(nid)).copied().unwrap_or(my_inf);
             let prev_stab = self.st.prev_stability.get(nid).copied().unwrap_or(stab);
 
-            let stab_noise: f64 = (rng.gen::<u8>() as f64 / 255.0 - 0.5) * stab_noise_amp;
-            let stab_p = clamp01(stab + stab_noise);
+            // bruit COP
+            let inf_p = clamp01(my_inf + rng.gen_range(-inf_noise_amp..inf_noise_amp));
+            let stab_p = clamp01(stab + rng.gen_range(-stab_noise_amp..stab_noise_amp));
 
-            let pressure = {
-                let has_units = self.st.units_in_region.get(nid).map(|s| !s.is_empty()).unwrap_or(false);
-                if has_units { 0.8 } else { 0.1 }
-            };
+            let has_units = self.st.units_in_region.get(nid).map(|s| !s.is_empty()).unwrap_or(false);
+            let pressure = if has_units { 0.8 } else { 0.1 };
             let prev_pressure = self.st.prev_pressure.get(nid).copied().unwrap_or(pressure);
 
             regions.insert(
@@ -392,15 +467,14 @@ impl Engine {
         let mut corridors = BTreeMap::new();
         for c in self.sc.map.corridors.iter() {
             let cid = corridor_id(&c.from, &c.to);
-            let used = self.st.corridor_used.get(&cid).copied().unwrap_or(0);
-            let util = if c.capacity <= 0 { 1.0 } else { (used as f64) / (c.capacity as f64) };
-            let log = cop::bin_logistics(util).to_string();
-            let access = if util >= 1.0 { "partial" } else { "open" };
-            corridors.insert(cid, cop::CorridorCop { log, access: access.to_string() });
+            let used = self.st.corridor_used.get(&cid).copied().unwrap_or(0) as f64;
+            let cap = c.capacity.max(1) as f64;
+            let ratio = (used / cap).clamp(0.0, 2.0);
+            corridors.insert(cid, cop::CorridorCop { log: cop::bin_logistics(ratio).to_string(), access: (if ratio < 0.75 { "open" } else if ratio < 1.10 { "partial" } else { "locked" }).to_string() });
         }
 
         let intel_quality = cop::bin_ternary(iq).to_string();
-        let prediction_quality = cop::bin_ternary(iq * 0.9 + 0.05).to_string();
+        let prediction_quality = cop::bin_ternary(clamp01(0.2 + 0.8 * iq)).to_string();
 
         cop::Cop {
             turn: self.st.turn,
@@ -415,5 +489,92 @@ impl Engine {
         let truth = serde_json::to_vec(&self.st).unwrap_or_default();
         let cop_bytes = serde_json::to_vec(cop).unwrap_or_default();
         hash::hash_bytes(&[&truth, &cop_bytes])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::{Scenario, Meta, PlayerDef, MapDef, RegionDef, CorridorDef, InitialState};
+
+    fn mk_engine(contested: bool) -> Engine {
+        let mut regions = BTreeMap::new();
+        regions.insert("A".to_string(), RegionDef{ terrain:"plain".into(), population_k:1, industry_cap:0.5, energy_cap:0.5, logistics_hub:0.5, stability:1.0, legitimacy:0.5 });
+        regions.insert("B".to_string(), RegionDef{ terrain:"plain".into(), population_k:1, industry_cap:0.5, energy_cap:0.5, logistics_hub:0.5, stability:1.0, legitimacy:0.5 });
+        regions.insert("C".to_string(), RegionDef{ terrain:"plain".into(), population_k:1, industry_cap:0.5, energy_cap:0.5, logistics_hub:0.5, stability:1.0, legitimacy:0.5 });
+
+        let corridors = vec![
+            CorridorDef{ from:"A".into(), to:"B".into(), r#type:"road".into(), capacity:100, transit_h:1, risk:0.1, controllability:0.5 },
+        ];
+
+        let mut influence: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+        influence.insert("p1".into(), BTreeMap::from([("A".into(), 0.2), ("C".into(), 0.2)]));
+        if contested {
+            influence.insert("p2".into(), BTreeMap::from([("A".into(), 0.8), ("B".into(), 0.6)]));
+        } else {
+            influence.insert("p2".into(), BTreeMap::new());
+        }
+
+        let units = BTreeMap::new();
+        let intel_quality = BTreeMap::from([("p1".into(), 0.5), ("p2".into(), 0.5)]);
+
+        let sc = Scenario{
+            version:1,
+            meta: Meta{ name:"test".into(), tick_h:1, turns:10 },
+            players: vec![
+                PlayerDef{ id:"p1".into(), roe:"std".into(), sensors: vec![], start_budget: 0 },
+                PlayerDef{ id:"p2".into(), roe:"std".into(), sensors: vec![], start_budget: 0 },
+            ],
+            map: MapDef{ regions, corridors },
+            initial_state: InitialState{ influence, units, intel_quality },
+        };
+
+        Engine::new(sc, 42)
+    }
+
+    #[test]
+    fn invalid_combo_is_rejected() {
+        let mut e = mk_engine(false);
+        let res = e.apply_orders("p1", 0, &[Order::ApplyMeans{
+            region:"A".into(),
+            means: Means::CYBER,
+            layer: Layer::POL, // invalide
+            intensity: Intensity::Low,
+        }]);
+        assert!(matches!(res, Err(SimError::InvalidCombo{..})));
+    }
+
+    #[test]
+    fn isolation_penalty_degrades_stability_for_isolated_node() {
+        let mut e = mk_engine(false);
+        let s0 = e.st.stability.get("C").copied().unwrap();
+        e.advance_turn();
+        let s1 = e.st.stability.get("C").copied().unwrap();
+        assert!((s0 - 0.03 - s1).abs() < 1e-9, "expected -0.03, got {s0} -> {s1}");
+    }
+
+    #[test]
+    fn contestation_reduces_influence_gain() {
+        let mut e_free = mk_engine(false);
+        let base_free = e_free.st.influence["p1"]["A"];
+        e_free.apply_orders("p1", 0, &[Order::ApplyMeans{
+            region:"A".into(),
+            means: Means::INFO,
+            layer: Layer::POL,
+            intensity: Intensity::Medium,
+        }]).unwrap();
+        let gain_free = e_free.st.influence["p1"]["A"] - base_free;
+
+        let mut e_cont = mk_engine(true);
+        let base_cont = e_cont.st.influence["p1"]["A"];
+        e_cont.apply_orders("p1", 0, &[Order::ApplyMeans{
+            region:"A".into(),
+            means: Means::INFO,
+            layer: Layer::POL,
+            intensity: Intensity::Medium,
+        }]).unwrap();
+        let gain_cont = e_cont.st.influence["p1"]["A"] - base_cont;
+
+        assert!(gain_cont < gain_free, "contested gain should be lower: {gain_cont} vs {gain_free}");
     }
 }
